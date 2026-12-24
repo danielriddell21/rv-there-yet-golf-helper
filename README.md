@@ -4,6 +4,8 @@ A small mod for Golf Heaven in *RV There Yet?* — get a lost ball back, and pic
 
 **Download:** https://github.com/danielriddell21/rv-there-yet-golf-helper/releases/latest
 
+**See also:** the [collectibles map](https://danielriddell21.github.io/rv-there-yet-collectibles/), with every hat, pair of glasses and tape, plus a stocked save for each checkpoint on the other three maps.
+
 ## Using it
 
 | Control | What it does |
