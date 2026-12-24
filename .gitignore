@@ -1,0 +1,4 @@
+# Score files hold player names and IDs.
+golf-scores*.txt
+*.log
+dist/
