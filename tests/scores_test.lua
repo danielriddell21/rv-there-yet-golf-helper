@@ -76,9 +76,9 @@ local function newWorld(options)
         HasAuthority = function() return not options.client end,
         IsRoundInProgress = function() return w.playing ~= false end,
         IsPlayoffInProgress = function() return w.playoff == true end,
-        OnRep_Scorecards = function() call("scorecards") end,
+        OnRep_Scorecards = function() call("scorecards") w.redraw(w.shownCard) end,
         OnRep_CurrentHole = function() call("hole") end,
-        NextPlayerTurn = function() call("turn") end,
+        NextPlayerTurn = function() call("turn") w.turnHole = w.manager.CurrentHole.HoleNumber end,
         UnregisterBallInFlight = function() call("notflying") end,
         UnregisterGolfBall = function() call("unregister") end,
     })
@@ -89,12 +89,50 @@ local function newWorld(options)
             w.shown[#w.shown + 1] = t end }),
         PlayAnimation = function() end }, "WG /Engine/Transient.X")
 
+    -- What the game's scorecard does on every PC: when a player's total changes,
+    -- it fills in the box for the current hole, unless that score is 0.
+    w.shownCard, w.friendsCard = {}, {}
+    function w.redraw(card)
+        for _, name in ipairs({ "Ann", "Bob" }) do
+            local shown = card[name] or { total = 0, boxes = {} }
+            card[name] = shown
+            local total, hole = 0, w.manager.CurrentHole.HoleNumber
+            for _, count in ipairs(w[name].strokes) do total = total + count end
+            if total ~= shown.total and (w[name].strokes[hole] or 0) > 0 then
+                shown.boxes[hole], shown.out = w[name].strokes[hole], total
+            end
+            shown.total = total
+        end
+    end
+    function w.boxes(card, name)
+        local list = {}
+        for hole = 1, 9 do list[hole] = card[name] and card[name].boxes[hole] or "." end
+        return table.concat(list, " ")
+    end
+    w.toPar = {}
+    local function row(name)
+        return object({ PlayerStateToRepresent = w[name].player,
+            UpdateTotalRelativeToPar = function(_, total) w.toPar[name] = total end })
+    end
+    w.rows = { row("Ann"), row("Bob") }
+    ExecuteInGameThread = function(run) run() end
+    LoopAsync = function(_, run) w.loop = run end
+    -- Runs the steps of a load. The friend's PC catches up after each one.
+    function w.finish(steps)
+        for _ = 1, steps or 50 do
+            if not w.loop then return end
+            if w.loop() then w.loop = nil end
+            if w.manager then w.redraw(w.friendsCard) end
+        end
+    end
+
     FText = function(t) return t end
     FindFirstOf = function() return w.manager end
     FindAllOf = function(class)
         if class == "BP_GolfHole_C" then return w.holes end
         if class == "BP_Interactable_GolfBall_C" then return { w.ball } end
         if class == "WG_PlayerHUD_Golf_C" then return { hud } end
+        if class == "WG_ScoreCardRow_PlayerScore_C" then return w.rows end
         return {}
     end
     StaticFindObject = function()
@@ -118,7 +156,7 @@ local function newWorld(options)
     w.restore = require("round_restore")
     w.restore.setFolder("mod/")
     function w.tick() w.restore.check() end
-    function w.press(wait) w.clock = w.clock + (wait or 2) w.restore.onKey(w.clock) return w.shown[#w.shown] end
+    function w.press(wait) w.clock = w.clock + (wait or 2) w.restore.onKey(w.clock) w.finish(w.hold and 0) return w.shown[#w.shown] end
     function w.play(hole, ann, bob)
         w.Ann.strokes[hole], w.Bob.strokes[hole] = ann, bob
         w.manager.CurrentHole = w.holes[hole + 1]
@@ -151,7 +189,7 @@ check("first press only asks", first == "Press again to load: hole 3, scores for
 local second = w.press()
 check("second press loads scores and hole", second == "Loaded hole 3, scores for 2" and strokes(w.Ann) == "5 7"
     and strokes(w.Bob) == "6 8" and w.manager.CurrentHole.HoleNumber == 3, second .. w.log())
-check("changes hole in the game's order", table.concat(w.calls, " ") == "notflying unregister destroy scorecards hole turn", table.concat(w.calls, " "))
+check("starts one turn, on the loaded hole", table.concat(w.calls, " ") == "notflying unregister destroy" .. (" hole scorecards"):rep(3) .. " turn" and w.turnHole == 3, table.concat(w.calls, " "))
 check("clears the finished marks", w.Ann.card.bFinishedCurrentHole == false and #w.manager.PlayersFinishedCurrentHole == 0)
 w.play(3, 4, 4)
 check("keeps saving after a load", w.files[MAIN]:find("Ann | 5 7 4", 1, true) ~= nil, w.files[MAIN])
@@ -160,6 +198,32 @@ check("old round's own file is untouched", w.files["golf-scores round1.txt"]:fin
 w = newWorld({ files = { [MAIN] = GOOD } })
 w.press() local late = w.press(11)
 check("asks again after 10 s", late:find("Press again", 1, true) == 1 and #w.calls == 0, late)
+
+-- What the scorecards show. Going straight to the hole left them blank.
+w = newWorld()
+w.Ann.strokes[1], w.Bob.strokes[1] = 8, 14 w.manager:OnRep_Scorecards()
+w.files[MAIN] = GOOD
+w.press() w.press()
+check("host's scorecard shows every loaded hole", w.boxes(w.shownCard, "Ann") == "9 10 11 . . . . . ."
+    and w.boxes(w.shownCard, "Bob") == "12 13 14 . . . . . .", w.boxes(w.shownCard, "Ann"))
+check("a friend's scorecard does too", w.boxes(w.friendsCard, "Ann") == "9 10 11 . . . . . ."
+    and w.boxes(w.friendsCard, "Bob") == "12 13 14 . . . . . .", w.boxes(w.friendsCard, "Bob"))
+check("totals are right", w.shownCard.Ann.out == 30 and w.friendsCard.Bob.out == 39 and w.toPar.Ann == 18 and w.toPar.Bob == 27)
+
+-- Things that happen halfway through a load
+w = newWorld({ files = { [MAIN] = GOOD } }) w.hold = true
+w.press() w.press() w.finish(2) w.tick()
+check("no saving halfway", w.files[MAIN] == GOOD and w.manager.CurrentHole.HoleNumber == 2, w.log())
+check("ignores F7 while loading", w.press() == "Still loading")
+w.Bob.card.PlayerState = nil w.finish()
+check("a friend leaving halfway undoes the load", w.shown[#w.shown]:find("a player left", 1, true) and (w.Ann.strokes[1] or 0) == 0
+    and w.manager.CurrentHole.HoleNumber == 1 and w.turnHole == 1 and w.files[MAIN] == GOOD, w.log())
+w = newWorld({ files = { [MAIN] = GOOD } }) w.hold = true
+w.press() w.press() w.finish(1) w.calls = {} w.manager = nil w.finish()
+check("leaving the level stops the load", #w.calls == 0 and w.loop == nil and w.log():find("the round is over", 1, true), w.log())
+w = newWorld({ files = { [MAIN] = GOOD } }) w.rows = { {} }
+w.press() w.press()
+check("still loads if the totals can't show", w.manager.CurrentHole.HoleNumber == 4 and strokes(w.Ann) == "9 10 11", w.log())
 
 -- A new round must not overwrite a lost one
 w = newWorld({ files = { [MAIN] = GOOD } })
@@ -210,8 +274,8 @@ refuses("without a round", "Ring the bell", GOOD, function(x) x.playing = false 
 refuses("outside Golf Heaven", "Not in Golf Heaven", GOOD, function(x) x.manager = nil end)
 refuses("in a playoff", "playoff", GOOD, function(x) x.playoff = true end)
 refuses("no file", "no score file yet", nil)
-refuses("0 strokes", "hole 2: use 1 to 14", file(4, "id-a | Ann | 9 0 9", "id-b | Bob | 9 9 9"))
-refuses("over the cap", "hole 3: use 1 to 14", file(4, "id-a | Ann | 9 9 15", "id-b | Bob | 9 9 9"))
+refuses("0 strokes", "hole 2: use 1 to 99", file(4, "id-a | Ann | 9 0 9", "id-b | Bob | 9 9 9"))
+refuses("100 strokes", "can't read", file(4, "id-a | Ann | 9 9 100", "id-b | Bob | 9 9 9"))
 refuses("half strokes", "can't read", file(4, "id-a | Ann | 9 9 1.5", "id-b | Bob | 9 9 9"))
 refuses("negative strokes", "can't read", file(4, "id-a | Ann | 9 9 -5", "id-b | Bob | 9 9 9"))
 refuses("too few scores", "Ann needs 3 scores", file(4, "id-a | Ann | 9 9", "id-b | Bob | 9 9 9"))
@@ -222,6 +286,10 @@ refuses("a blank score", "Bob needs a score for hole 2", file(4, "id-a | Ann | 9
 refuses("a player who isn't in the file", "No scores in the file for Bob", file(4, "id-a | Ann | 9 9 9"))
 refuses("a player listed twice", "listed twice", file(4, "id-a | Ann | 9 9 9", "id-a | Bob | 9 9 9"))
 refuses("a hole already in play", "already has strokes", GOOD, function(x) x.Ann.strokes[4] = 1 x.Ann.strokes[1] = 1 x.Ann.strokes[2] = 1 x.Ann.strokes[3] = 1 end)
+
+w = newWorld({ files = { [MAIN] = file(4, "id-a | Ann | 1 15 99", "id-b | Bob | 9 9 9") } })
+w.press() w.press()
+check("loads scores from 1 to 99", strokes(w.Ann) == "1 15 99", w.log())
 
 -- Players
 w = newWorld({ files = { [MAIN] = file(4, "id-a | Old name | 9 10 11", "name:Bob | Bob | 12 13 14", "id-c | Cat | 8 8 8") } })
@@ -245,7 +313,7 @@ w = newWorld({ files = { [MAIN] = GOOD } }) w.Ann.strokes[1] = 3
 w.Bob.strokes.broken = 14
 w.press() local result = w.press()
 check("puts scores back if one doesn't stick", result:find("Loading failed", 1, true) and w.Ann.strokes[1] == 3
-    and w.Ann.strokes[2] == 0 and w.Bob.strokes[1] == 0 and #w.calls == 0, result .. strokes(w.Ann))
+    and (w.Ann.strokes[2] or 0) == 0 and (w.Bob.strokes[1] or 0) == 0 and w.manager.CurrentHole.HoleNumber == 1 and w.turnHole == 1, result .. strokes(w.Ann))
 w = newWorld({ files = { [MAIN] = GOOD }, noHud = true })
 w.press() w.press()
 check("still works if the message can't show", strokes(w.Ann) == "9 10 11" and w.log():find("couldn't show", 1, true), w.log())

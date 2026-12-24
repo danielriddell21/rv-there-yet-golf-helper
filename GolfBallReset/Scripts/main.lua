@@ -5,6 +5,7 @@ local game = require("game")
 local ballReset = require("ball_reset")
 local roundRestore = require("round_restore")
 
+local VERSION = "0.2.1"
 local RESET_KEY, RESET_KEY_NAME = Key.F6, "F6"
 local LOAD_KEY, LOAD_KEY_NAME = Key.F7, "F7"
 local AUTO_RESET = true
@@ -43,4 +44,4 @@ LoopAsync(CHECK_MS, function()
     return false -- keep looping
 end)
 
-game.log("loaded, " .. RESET_KEY_NAME .. " resets your ball, " .. LOAD_KEY_NAME .. " loads saved scores")
+game.log("v" .. VERSION .. " loaded, " .. RESET_KEY_NAME .. " resets your ball, " .. LOAD_KEY_NAME .. " loads saved scores")

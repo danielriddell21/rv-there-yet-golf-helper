@@ -12,7 +12,7 @@ A small mod for Golf Heaven in *RV There Yet?* — get a lost ball back, and pic
 | Automatic | Does the same if your ball falls 200 m below where you hit it. |
 | F7 | Loads the saved scores and hole. Host only: ring the bell, press F7, then press it again within 10 seconds. |
 
-Scores save to `golf-scores.txt` in the mod folder after every hole. Edit it to set the scores or the next hole yourself. Every player in the round needs one score, from 1 up to the game's limit, for each hole before `hole`:
+Scores save to `golf-scores.txt` in the mod folder after every hole. Edit it to set the scores or the next hole yourself. Every player in the round needs one score, from 1 to 99, for each hole before `hole`:
 
 ```
 round: 2026-01-31 20-15-00
@@ -22,7 +22,7 @@ player: ID | Name | 5 6 4
 
 - Loaded rounds end normally, so they can unlock achievements for you and your friends.
 - Only the host needs the mod for F7. Friends need it only to reset their own ball, which hasn't been tested yet.
-- The earlier holes stay blank on the scorecard after loading, but the game counts them.
+- Filling in a friend's scorecard after loading hasn't been tested in co-op yet.
 - Score files hold player names and IDs, so remove those before sharing one.
 
 ## Install

@@ -6,6 +6,8 @@ local game = require("game")
 local scoreFile = require("score_file")
 
 local CONFIRM_SECONDS = 10
+local STEP_MS = 500
+-- The game stops a player at about 10 over par, but its scorecard can go higher.
 local HIGHEST_STROKES = 99
 
 local restore = {}
@@ -15,6 +17,7 @@ local current = nil -- the round being saved: { manager, id, hole, finished }
 local absent = {}   -- players from a loaded file who aren't in the game
 local names = {}    -- last known name for each player ID
 local confirm = nil -- { time, text } after the first key press
+local loading = nil -- a load in progress: { manager, todo, text, before, startHole, hole }
 local lastError = nil
 
 local function mainPath()
@@ -31,13 +34,6 @@ local function findHoles()
         end
     end
     return holes, last
-end
-
-local function strokeLimit(manager, hole)
-    if manager.MaxStrokesOverPar <= 0 then
-        return HIGHEST_STROKES
-    end
-    return hole.HolePar + manager.MaxStrokesOverPar
 end
 
 -- Returns { card, player, id, name } for everyone with a scorecard.
@@ -155,6 +151,9 @@ local function removeBalls(manager)
 end
 
 local function watchRound()
+    if loading then
+        return
+    end
     local manager = game.findManager()
     if not manager or not manager:HasAuthority() then
         current, absent = nil, {}
@@ -221,9 +220,8 @@ local function plan(manager)
             return nil, string.format("%s needs %d scores", player.name, round.hole - 1)
         end
         for number, count in ipairs(player.strokes) do
-            local limit = strokeLimit(manager, holes[number])
-            if count and (count < 1 or count > limit) then
-                return nil, string.format("%s, hole %d: use 1 to %d", player.name, number, limit)
+            if count and (count < 1 or count > HIGHEST_STROKES) then
+                return nil, string.format("%s, hole %d: use 1 to %d", player.name, number, HIGHEST_STROKES)
             end
         end
     end
@@ -270,63 +268,146 @@ local function describe(todo)
     return text
 end
 
--- Only touches the holes in strokes, which are all before the hole to play.
-local function setStrokes(card, strokes)
-    local list = card.StrokesPerHole
-    for hole, count in ipairs(strokes) do
-        list[hole] = count
+-- Finds the cards again each time, because they can move in memory between steps.
+local function cardOf(manager, player)
+    local cards = manager.Scorecards
+    for i = 1, #cards do
+        if game.sameObject(cards[i].PlayerState, player) then
+            return cards[i]
+        end
     end
+    error("a player left", 0)
 end
 
-local function hasStrokes(card, strokes)
-    for hole, count in ipairs(strokes) do
-        if (strokesOn(card, hole) or 0) ~= count then
-            return false
-        end
-    end
-    return true
-end
-
--- Writes all the scores, or puts the old ones back and raises an error.
-local function writeScores(matches)
-    local before = {}
-    for i, match in ipairs(matches) do
-        before[i] = {}
-        for hole = 1, #match.strokes do
-            before[i][hole] = strokesOn(match.entry.card, hole) or 0
-        end
-    end
-
-    local ok, problem = pcall(function()
-        for _, match in ipairs(matches) do
-            setStrokes(match.entry.card, match.strokes)
-            assert(hasStrokes(match.entry.card, match.strokes), "scores didn't stick")
-        end
-    end)
-    if not ok then
-        for i, match in ipairs(matches) do
-            setStrokes(match.entry.card, before[i])
-        end
-        error(problem, 0)
-    end
+local function setHole(manager, hole)
+    manager.CurrentHole = hole
+    manager:OnRep_CurrentHole()
+    manager:OnRep_Scorecards()
 end
 
 -- The same steps the game takes when it moves on to another hole.
-local function goToHole(manager, hole)
-    removeBalls(manager)
-    manager.CurrentHole = hole
+local function startHole(manager, hole)
     manager.PlayersFinishedCurrentHole:Empty()
     local cards = manager.Scorecards
     for i = 1, #cards do
         cards[i].bFinishedCurrentHole = false
         cards[i].PendingBall = nil
     end
-    manager:OnRep_Scorecards()
-    manager:OnRep_CurrentHole()
+    setHole(manager, hole)
     manager:NextPlayerTurn()
 end
 
-local function load(now)
+-- A scorecard only shows the total to par after a finished hole. This shows it
+-- now, on this PC.
+local function showTotals(load)
+    for _, row in pairs(FindAllOf("WG_ScoreCardRow_PlayerScore_C") or {}) do
+        for _, match in ipairs(load.todo.matches) do
+            if game.isValid(row) and game.sameObject(row.PlayerStateToRepresent, match.entry.player) then
+                local total = 0
+                for number, count in ipairs(match.strokes) do
+                    total = total + count - load.todo.holes[number].HolePar
+                end
+                row:UpdateTotalRelativeToPar(total)
+            end
+        end
+    end
+end
+
+local function beginLoad(manager, todo, text)
+    local before = {}
+    for i, match in ipairs(todo.matches) do
+        before[i] = {}
+        for hole = 1, todo.hole - 1 do
+            before[i][hole] = strokesOn(match.entry.card, hole) or 0
+        end
+    end
+    loading = {
+        manager = manager, todo = todo, text = text, before = before,
+        startHole = manager.CurrentHole, hole = 0,
+    }
+    removeBalls(manager)
+end
+
+local function undoLoad(load)
+    for i, match in ipairs(load.todo.matches) do
+        pcall(function()
+            local list = cardOf(load.manager, match.entry.player).StrokesPerHole
+            for hole = 1, math.min(#list, load.hole) do
+                list[hole] = load.before[i][hole]
+            end
+        end)
+    end
+    startHole(load.manager, load.startHole)
+end
+
+-- Every player's scorecard only fills in the hole being played, when a score on
+-- it changes. So each hole becomes the current one for a moment while its scores
+-- go in. This also works for friends who don't have the mod.
+local function loadStep(load)
+    load.hole = load.hole + 1
+    local manager, todo, hole = load.manager, load.todo, load.hole
+    if hole < todo.hole then
+        for _, match in ipairs(todo.matches) do
+            local count = match.strokes[hole]
+            cardOf(manager, match.entry.player).StrokesPerHole[hole] = count
+            if strokesOn(cardOf(manager, match.entry.player), hole) ~= count then
+                error("scores didn't stick", 0)
+            end
+        end
+        setHole(manager, todo.holes[hole])
+        return
+    end
+
+    -- Read everything back before moving on.
+    for _, match in ipairs(todo.matches) do
+        local card = cardOf(manager, match.entry.player)
+        for number, count in ipairs(match.strokes) do
+            if strokesOn(card, number) ~= count then
+                error("scores didn't stick", 0)
+            end
+        end
+    end
+    startHole(manager, todo.holes[todo.hole])
+    loading = nil
+
+    current = { manager = manager, id = os.date("%Y-%m-%d %H-%M-%S"), hole = todo.hole }
+    absent = todo.missing
+    save(manager, todo.hole, todo.hole - 1)
+    local ok, problem = pcall(showTotals, load)
+    if not ok then
+        game.log("couldn't show the totals: " .. tostring(problem))
+    end
+    game.tell("Loaded " .. load.text)
+end
+
+local function runLoad()
+    local load = loading
+    if not load then
+        return
+    end
+    if not game.sameObject(game.findManager(), load.manager) or not load.manager:IsRoundInProgress() then
+        loading = nil
+        game.tell("Loading stopped: the round is over")
+        return
+    end
+    local ok, problem = pcall(loadStep, load)
+    if ok then
+        return
+    end
+    if loading then
+        loading = nil
+        local undone, undoProblem = pcall(undoLoad, load)
+        if not undone then
+            game.log("couldn't undo the load: " .. tostring(undoProblem))
+        end
+    end
+    game.tell("Loading failed: " .. tostring(problem))
+end
+
+local function onLoadKey(now)
+    if loading then
+        return "Still loading"
+    end
     local manager = game.findManager()
     local todo, problem = plan(manager)
     if not todo then
@@ -342,12 +423,12 @@ local function load(now)
     end
     confirm = nil
 
-    writeScores(todo.matches)
-    goToHole(manager, todo.holes[todo.hole])
-    current = { manager = manager, id = os.date("%Y-%m-%d %H-%M-%S"), hole = todo.hole }
-    absent = todo.missing
-    save(manager, todo.hole, todo.hole - 1)
-    return "Loaded " .. text
+    beginLoad(manager, todo, text)
+    LoopAsync(STEP_MS, function()
+        ExecuteInGameThread(runLoad)
+        return loading == nil
+    end)
+    return "Loading " .. text
 end
 
 function restore.setFolder(path)
@@ -355,7 +436,7 @@ function restore.setFolder(path)
 end
 
 function restore.onKey(now)
-    local ok, result = pcall(load, now)
+    local ok, result = pcall(onLoadKey, now)
     game.tell(ok and result or ("Loading failed: " .. tostring(result)))
 end
 
