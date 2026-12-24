@@ -1,6 +1,7 @@
 io.stdout:setvbuf("no")
 -- F6 and automatic reset, with a stand-in for the game. Run from the project folder.
 local MAIN="GolfBallReset/Scripts/main.lua"
+package.path="GolfBallReset/Scripts/?.lua;"..package.path
 local realprint,clock=print,100; os.clock=function() return clock end
 local fails,n=0,0
 local function obj(t,addr) t.IsValid=t.IsValid or function() return true end; t.GetAddress=function() return addr end; return t end
@@ -22,8 +23,10 @@ local function case(name,want,calls,edit,presses,auto)
   local remote=strict(obj({IsLocalPlayerController=function() return false end},7),"remotepc")
   FindAllOf=function(c) if c=="BP_FirstPersonPlayerController_C" then return {remote,pc} end
     if c=="BP_Interactable_GolfBall_C" then if w.none then return nil end; return w.ball and {range,foreign,ball} or {range,foreign} end error(c) end
-  Key={F6=1}; local press; local ingame=false
-  RegisterKeyBind=function(k,f) assert(k==1); press=f end
+  FindFirstOf=function() return nil end
+  for _,m in ipairs{"game","ball_reset","score_file","round_restore"} do package.loaded[m]=nil end
+  Key={F6=1,F7=2}; local press; local ingame=false
+  RegisterKeyBind=function(k,f) if k==1 then press=f end end
   ExecuteInGameThread=function(f) ingame=true; f() end
   local tick; LoopAsync=function(ms,f) assert(ms==2000); tick=f end
   print=function(s) logs[#logs+1]=s end
