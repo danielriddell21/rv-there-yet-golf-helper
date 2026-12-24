@@ -24,7 +24,6 @@ player: ID | Name | 5 6 4
 
 - Loaded rounds end normally, so they can unlock achievements for you and your friends.
 - Only the host needs the mod for F7. Friends need it only to reset their own ball, which hasn't been tested yet.
-- Filling in a friend's scorecard after loading hasn't been tested in co-op yet.
 - Score files hold player names and IDs, so remove those before sharing one.
 
 ## Install
